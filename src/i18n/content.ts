@@ -18,7 +18,8 @@
 import { getCollection, type CollectionEntry } from 'astro:content';
 import { defaultLocale, type Locale } from './routing';
 import { slugifyTag } from '~/lib/url';
-import { selectRelatedEntries, newestFirst } from '~/lib/content-utils';
+import { selectRelatedEntries } from '~/lib/content-utils';
+import { indexWiki, scopedLoader } from '~/lib/wiki-index';
 
 export type WikiEntry = CollectionEntry<'wiki'>;
 
@@ -37,13 +38,15 @@ export interface ResolvedEntry {
  */
 const isDev = import.meta.env.DEV;
 
-function isPublished(e: WikiEntry): boolean {
-  return !e.data.draft || isDev;
+const getIndex = scopedLoader(async () => indexWiki(await getCollection('wiki'), isDev, slugifyTag));
+function wiki() {
+  const id = process.env.WIKI_BUILD_ID;
+  return getIndex(isDev || !id || process.env.PUBLICATION_SNAPSHOT_DISABLE === '1'
+    ? undefined : JSON.stringify([process.cwd(), import.meta.env.MODE, id]));
 }
 
 // parseEntryId lives in lib/content-utils.ts (pure, vitest-testable).
-import { parseEntryId } from '~/lib/content-utils';
-export { parseEntryId };
+export { parseEntryId } from '~/lib/content-utils';
 
 /**
  * Load a single article. Falls back to English if the locale version is missing.
@@ -54,26 +57,17 @@ export async function getEntryWithFallback(
   slug: string,
   locale: Locale,
 ): Promise<ResolvedEntry | null> {
-  // getCollection() + id map instead of getEntry(): a getEntry miss logs
-  // "Entry … was not found." once per fallback page (every untranslated
-  // /ja/… URL at build time), training the eye to ignore build warnings.
-  // Same lookup, silent. getCollection returns entry.id WITH the .mdx
-  // extension — strip it before matching (Astro Content Layer quirk).
-  const byId = new Map<string, WikiEntry>();
-  for (const e of await getCollection('wiki')) {
-    byId.set(e.id.replace(/\.mdx$/, ''), e);
-  }
-
+  const byId = await wiki();
   // 1. Try the requested locale first.
   const requested = byId.get(`${locale}/${category}/${slug}`);
-  if (requested && isPublished(requested)) {
+  if (requested) {
     return { entry: requested, servedLocale: locale, isFallback: false };
   }
 
   // 2. Fall back to English (default locale).
   if (locale !== defaultLocale) {
     const fallback = byId.get(`${defaultLocale}/${category}/${slug}`);
-    if (fallback && isPublished(fallback)) {
+    if (fallback) {
       return { entry: fallback, servedLocale: defaultLocale, isFallback: true };
     }
   }
@@ -86,13 +80,7 @@ export async function getEntryWithFallback(
  * An empty result means "this locale has no translated articles in this category".
  */
 export async function getEntriesByCategory(category: string, locale: Locale): Promise<WikiEntry[]> {
-  const all = await getCollection('wiki');
-  return all
-    .filter((e) => {
-      const parsed = parseEntryId(e.id);
-      return isPublished(e) && parsed?.locale === locale && parsed.category === category;
-    })
-    .sort(newestFirst); // newest first, id tie-break (see content-utils)
+  return (await wiki()).category(category, locale);
 }
 
 /**
@@ -108,20 +96,7 @@ export async function getEntriesByCategory(category: string, locale: Locale): Pr
  * noindex articles: the category list page itself is indexable.
  */
 export async function localesForEntry(category: string, slug: string): Promise<Locale[]> {
-  const all = await getCollection('wiki');
-  const found = new Set<Locale>();
-  for (const entry of all) {
-    const parsed = parseEntryId(entry.id);
-    if (
-      isPublished(entry) &&
-      !entry.data.noindex &&
-      parsed?.category === category &&
-      parsed.slug === slug
-    ) {
-      found.add(parsed.locale);
-    }
-  }
-  return Array.from(found);
+  return (await wiki()).locales('entry', category, slug);
 }
 
 /**
@@ -131,26 +106,14 @@ export async function localesForEntry(category: string, slug: string): Promise<L
  * mirror the sitemap-side coverage in astro.config.ts).
  */
 export async function localesForCategory(category: string): Promise<Locale[]> {
-  const all = await getCollection('wiki');
-  const found = new Set<Locale>();
-  for (const entry of all) {
-    const parsed = parseEntryId(entry.id);
-    if (isPublished(entry) && parsed?.category === category) {
-      found.add(parsed.locale);
-    }
-  }
-  return Array.from(found);
+  return (await wiki()).locales('category', category);
 }
 
 /**
  * Recent articles for a locale (for homepage "Recent Updates").
  */
 export async function getRecentEntries(locale: Locale, limit = 6): Promise<WikiEntry[]> {
-  const all = await getCollection('wiki');
-  return all
-    .filter((e) => isPublished(e) && parseEntryId(e.id)?.locale === locale)
-    .sort(newestFirst)
-    .slice(0, limit);
+  return (await wiki()).recent(locale, limit);
 }
 
 /**
@@ -166,17 +129,8 @@ export async function getRelatedEntries(
   locale: Locale,
   limit = 3,
 ): Promise<WikiEntry[]> {
-  const all = await getCollection('wiki');
-  const pool = all.filter((e) => {
-    if (e.id === current.id) return false;
-    if (!isPublished(e)) return false;
-    return parseEntryId(e.id)?.locale === locale;
-  });
-  return selectRelatedEntries(
-    pool,
-    { id: current.id, data: { tags: current.data.tags, category: current.data.category, date: current.data.date } },
-    limit,
-  );
+  const pool = (await wiki()).recent(locale).filter(e => e.id !== current.id);
+  return selectRelatedEntries(pool, current, limit);
 }
 
 /**
@@ -184,22 +138,7 @@ export async function getRelatedEntries(
  * Does NOT fall back to English (list accuracy rule — PRD §9.3).
  */
 export async function getTagsWithCounts(locale: Locale): Promise<Array<{ tag: string; count: number }>> {
-  const all = await getCollection('wiki');
-  const counts = new Map<string, number>();
-  for (const e of all) {
-    const parsed = parseEntryId(e.id);
-    if (!isPublished(e) || parsed?.locale !== locale) continue;
-    for (const tag of e.data.tags) {
-      counts.set(tag, (counts.get(tag) ?? 0) + 1);
-    }
-  }
-  return Array.from(counts.entries())
-    .map(([tag, count]) => ({ tag, count }))
-    // Tie-break pinned to the collection's locale: a bare localeCompare()
-    // sorts by the build machine's DEFAULT locale (ICU env drift → the same
-    // content orders differently across machines). Same determinism intent
-    // as newestFirst's id tie-break.
-    .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag, locale));
+  return (await wiki()).counts(locale);
 }
 
 /**
@@ -207,15 +146,7 @@ export async function getTagsWithCounts(locale: Locale): Promise<Array<{ tag: st
  * Does NOT fall back to English — empty result shows the empty state.
  */
 export async function getEntriesByTag(tagSlug: string, locale: Locale): Promise<WikiEntry[]> {
-  const all = await getCollection('wiki');
-  return all
-    .filter((e) => {
-      if (!isPublished(e)) return false;
-      const parsed = parseEntryId(e.id);
-      if (parsed?.locale !== locale) return false;
-      return e.data.tags.some((t: string) => slugifyTag(t) === tagSlug);
-    })
-    .sort(newestFirst);
+  return (await wiki()).tagged(tagSlug, locale);
 }
 
 /**
@@ -224,16 +155,7 @@ export async function getEntriesByTag(tagSlug: string, locale: Locale): Promise<
  * (tag pages don't fall back to English).
  */
 export async function localesForTag(tagSlug: string): Promise<Locale[]> {
-  const all = await getCollection('wiki');
-  const found = new Set<Locale>();
-  for (const e of all) {
-    if (!isPublished(e)) continue;
-    const parsed = parseEntryId(e.id);
-    if (parsed && e.data.tags.some((t: string) => slugifyTag(t) === tagSlug)) {
-      found.add(parsed.locale);
-    }
-  }
-  return Array.from(found);
+  return (await wiki()).locales('tag', tagSlug);
 }
 
 /**
@@ -241,14 +163,7 @@ export async function localesForTag(tagSlug: string): Promise<Locale[]> {
  * or null when no article carries it.
  */
 export async function tagLabelFor(tagSlug: string, locale: Locale): Promise<string | null> {
-  const all = await getCollection('wiki');
-  for (const e of all) {
-    const parsed = parseEntryId(e.id);
-    if (!isPublished(e) || parsed?.locale !== locale) continue;
-    const match = e.data.tags.find((t: string) => slugifyTag(t) === tagSlug);
-    if (match) return match;
-  }
-  return null;
+  return (await wiki()).label(tagSlug, locale);
 }
 
 // Staleness constants + predicate live in lib/content-utils.ts (pure,

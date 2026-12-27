@@ -5,6 +5,10 @@ description: >-
   eight pass, and CI blocks on the same definition, so the two paths verify
   content with the exact same standard — no drift between the workflows.
 inputs:
+  schedule:
+    description: Use serial for isolated diagnostics or parallel for independent checks.
+    default: parallel
+    required: false
   site-url:
     description: 'SITE_URL for the build step (CI passes vars.SITE_URL; falls back to the demo domain).'
     required: false
@@ -13,23 +17,34 @@ inputs:
 runs:
   using: 'composite'
   steps:
+    - name: Scheduled execution of the same gates
+      if: "inputs.schedule == 'parallel'"
+      uses: ./.github/actions/parallel-gates
+      with:
+        site-url: ${{ inputs.site-url }}
+
     - name: Lint
+      if: "inputs.schedule != 'parallel'"
       run: pnpm lint
       shell: bash
 
     - name: Typecheck
+      if: "inputs.schedule != 'parallel'"
       run: pnpm typecheck
       shell: bash
 
     - name: Test
+      if: "inputs.schedule != 'parallel'"
       run: pnpm test
       shell: bash
 
     - name: Config consistency (nav/locale 3-place check)
+      if: "inputs.schedule != 'parallel'"
       run: pnpm check-config
       shell: bash
 
     - name: Build
+      if: "inputs.schedule != 'parallel'"
       run: pnpm build
       shell: bash
       env:
@@ -41,13 +56,16 @@ runs:
         SITE_URL: ${{ inputs.site-url }}
 
     - name: Content lint (H1/alt/slashes)
+      if: "inputs.schedule != 'parallel'"
       run: pnpm check-content
       shell: bash
 
     - name: Internal link audit (dist/)
+      if: "inputs.schedule != 'parallel'"
       run: pnpm check-links
       shell: bash
 
     - name: i18n UI key coverage (gate)
+      if: "inputs.schedule != 'parallel'"
       run: pnpm check-i18n --strict-ui
       shell: bash

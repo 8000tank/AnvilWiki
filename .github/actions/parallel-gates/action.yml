@@ -1,0 +1,14 @@
+name: Schedule AnvilWiki checks
+description: Run the shared eight commands in dependency order.
+inputs:
+  site-url:
+    description: Canonical origin for the build only.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Verify source, build and output
+      shell: bash
+      env:
+        SITE_URL: ${{ inputs.site-url }}
+      run: pnpm verify

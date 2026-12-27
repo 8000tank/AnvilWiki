@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { defineConfig } from 'astro/config';
 import mdx from '@astrojs/mdx';
 import sitemap from '@astrojs/sitemap';
@@ -276,6 +277,7 @@ function alternatesFor(pagePath: string): Array<{ lang: string; url: string }> |
 }
 
 // https://astro.build/config
+delete process.env.WIKI_BUILD_ID;
 export default defineConfig({
   site: process.env.SITE_URL || 'https://anvil.wiki',
   output: 'static',
@@ -309,6 +311,13 @@ export default defineConfig({
     },
   },
   integrations: [
+    {
+      name: 'wiki-index-scope',
+      hooks: {
+        'astro:build:start': () => { process.env.WIKI_BUILD_ID = randomUUID(); },
+        'astro:build:done': () => { delete process.env.WIKI_BUILD_ID; },
+      },
+    },
     mdx(),
     sitemap({
       // No `i18n` option on purpose: it fabricates hreflang alternates for

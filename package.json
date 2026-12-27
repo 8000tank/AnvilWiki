@@ -33,6 +33,7 @@
   "scripts": {
     "dev": "astro dev",
     "build": "astro build",
+    "verify": "node scripts/verify.mjs",
     "postbuild": "pagefind --site dist && node scripts/transpile-pagefind.mjs && tsx scripts/write-indexnow-key.ts",
     "preview": "astro preview",
     "check": "astro check",
